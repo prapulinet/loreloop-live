@@ -1,0 +1,15 @@
+{
+  "name": "LORELOOP - A Living Story World",
+  "short_name": "LORELOOP",
+  "description": "A choice-driven story game for your crew.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#101014",
+  "theme_color": "#101014",
+  "icons": [
+    {"src":"/assets/icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any maskable"}
+  ]
+}
+

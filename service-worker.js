@@ -1,4 +1,4 @@
-const CACHE='loreloop-ludo-shell-v5';
+const CACHE='loreloop-ludo-shell-v6';
 const BASE=new URL('./',self.registration.scope);
 const CORE=['./','./manifest.webmanifest','./assets/icon.svg','./assets/game.js','./assets/supabase-config.js'].map(path=>new URL(path,BASE).href);
 self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(CORE)).then(()=>self.skipWaiting())));

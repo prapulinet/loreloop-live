@@ -1,311 +1,373 @@
-const KEY = 'loreloop.v1';
-const base = { crewName: '', choices: [], logs: [], world: 'The First Signal', players: ['You'], mission: 0, room: null };
-let state = load();
-let supabaseClient = null;
-let activeRoom = null;
-let roomMembers = [];
-let voteCount = 0;
-let roomChannel = null;
-let currentUserId = null;
-
-const missions = [
-  { title: 'The signal under the lake', desc: 'A pulse is rising from the old observatory. Your crew has one night to find its source.' },
-  { title: 'The town that forgot the stars', desc: 'The signal has changed the sky above Brackenridge. Someone knows why the stars have gone dark.' },
-  { title: 'A voice from tomorrow', desc: 'Your crew finds a message dated three years in the future - signed by one of you.' }
+const SAVE_KEY = 'loreloop.ludo.match.v1';
+const TRACK = [
+  [6,1],[6,2],[6,3],[6,4],[6,5],[5,6],[4,6],[3,6],[2,6],[1,6],[0,6],[0,7],[0,8],
+  [1,8],[2,8],[3,8],[4,8],[5,8],[6,9],[6,10],[6,11],[6,12],[6,13],[6,14],[7,14],[8,14],
+  [8,13],[8,12],[8,11],[8,10],[8,9],[9,8],[10,8],[11,8],[12,8],[13,8],[14,8],[14,7],[14,6],
+  [13,6],[12,6],[11,6],[10,6],[9,6],[8,5],[8,4],[8,3],[8,2],[8,1],[8,0],[7,0]
 ];
-const outcomes = {
-  descend: { label: 'You descended beneath the observatory.', text: 'Below the lake, your crew found a warm brass door with four handprints already pressed into it. The signal stopped. Something on the other side began knocking.', memory: 'Your crew opened the observatory below the lake. Something answered from behind a brass door.', state: 'Door opened', next: 'The door below the lake' },
-  broadcast: { label: 'You sent the signal back.', text: 'The answer arrived before your transmission finished: a map of Brackenridge, drawn from above. One street glowed where none of your crew remembered a building.', memory: 'Your crew replied to the signal. It sent back a map of a place that should not exist.', state: 'Signal answered', next: 'The map with no street' },
-  town: { label: 'You woke the town.', text: 'People filled the square carrying old radios. An elderly neighbour stepped forward, called your crew by name, and handed you a photograph dated 1974.', memory: 'Your crew woke Brackenridge. The town has been waiting for this signal before.', state: 'Town awakened', next: 'The photograph from 1974' }
-};
+const SAFE = new Set([0,8,13,21,26,34,39,47]);
+const PLAYER_TEMPLATES = [
+  { id:'red',label:'Ruby',start:0,home:[[7,1],[7,2],[7,3],[7,4],[7,5]],yard:[[1,1],[4,1],[1,4],[4,4]] },
+  { id:'green',label:'Mint',start:13,home:[[1,7],[2,7],[3,7],[4,7],[5,7]],yard:[[1,10],[4,10],[1,13],[4,13]] },
+  { id:'yellow',label:'Solar',start:26,home:[[7,13],[7,12],[7,11],[7,10],[7,9]],yard:[[10,10],[13,10],[10,13],[13,13]] },
+  { id:'blue',label:'Sky',start:39,home:[[13,7],[12,7],[11,7],[10,7],[9,7]],yard:[[10,1],[13,1],[10,4],[13,4]] }
+];
+const CELL_MAP = new Map();
+const BASE_CELLS = new Map();
+let playerCount = 4;
+let match = readSavedMatch();
+let toastTimer = null;
 
-function load() {
-  try { return { ...base, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; }
-  catch { return { ...base, players: ['You'] }; }
+const $ = id => document.getElementById(id);
+const board = $('board');
+
+function readSavedMatch() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
+    if (saved?.players?.length >= 2 && saved.players.every(p => p.tokens?.length === 4)) {
+      saved.die = null;
+      saved.pendingMoves = [];
+      saved.sixesInRow = 0;
+      return saved;
+    }
+  } catch { /* Start fresh if the local save is unreadable. */ }
+  return null;
 }
-function save() { localStorage.setItem(KEY, JSON.stringify(state)); render(); }
-function toast(message) {
-  const node = document.getElementById('toast');
+
+function saveMatch() {
+  if (!match) return;
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(match)); } catch { /* Keep the current match playable. */ }
+}
+
+function showToast(message) {
+  const node = $('toast');
   node.textContent = message;
   node.classList.add('show');
-  setTimeout(() => node.classList.remove('show'), 2600);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => node.classList.remove('show'), 2200);
 }
 
-function render() {
-  const lastKey = activeRoom?.last_choice_key || state.choices[state.choices.length - 1];
-  const outcome = outcomes[lastKey];
-  const players = activeRoom ? roomMembers.map(member => member.display_name) : state.players;
-  const mission = activeRoom ? activeRoom.current_mission : state.mission;
-  const choiceTotal = activeRoom ? mission + voteCount : state.choices.length;
-  document.getElementById('syncStatus').textContent = activeRoom ? 'CREW SYNCED' : 'LOCAL STORY';
-  document.getElementById('crewCount').textContent = players.length || 1;
-  document.getElementById('choicesCount').textContent = choiceTotal;
-  document.getElementById('crewLabel').textContent = `${players.length || 1} / 4 CREW`;
-  document.getElementById('worldState').textContent = outcome ? outcome.state : 'New';
-  document.getElementById('memoryText').textContent = outcome ? outcome.memory : 'Every world starts with one decision. Yours is waiting.';
-  document.getElementById('worldName').textContent = activeRoom?.room_name ? `${activeRoom.room_name}'s World` : (state.crewName ? `${state.crewName}'s World` : 'The First Signal');
-  document.getElementById('missionCount').textContent = `MISSION ${String(Math.min(mission + 1, 3)).padStart(2, '0')} / 03`;
-  const next = outcome && mission > 0 ? outcome.next : missions[Math.min(mission, 2)].title;
-  document.getElementById('missionTitle').textContent = next;
-  document.getElementById('missionDesc').textContent = outcome ? 'Your last choice changed the world. The next signal is already coming.' : missions[Math.min(mission, 2)].desc;
-  document.getElementById('progressBar').style.width = `${Math.min(36 + choiceTotal * 22, 100)}%`;
-  document.getElementById('avatars').replaceChildren(...players.slice(0, 4).map(name => {
-    const avatar = document.createElement('span');
-    avatar.className = 'avatar';
-    avatar.textContent = (name || '?').trim().slice(0, 1).toUpperCase();
-    return avatar;
-  }));
-  const entries = activeRoom ? (outcome ? [{ label: outcome.label, text: outcome.text }] : []) : state.logs;
-  const log = document.getElementById('storyLog');
-  log.replaceChildren(...entries.slice().reverse().map(entry => {
-    const item = document.createElement('p');
-    item.textContent = `${entry.label} ${entry.text}`;
-    return item;
-  }));
-  log.classList.toggle('hidden', entries.length === 0);
-  if (activeRoom) {
-    document.getElementById('roomCodeText').textContent = `ONLINE ROOM ${activeRoom.code} � ${voteCount} vote(s) for this mission`;
-  }
+function baseForCell(x, y) {
+  if (x < 6 && y < 6) return 'red';
+  if (x < 6 && y > 8) return 'green';
+  if (x > 8 && y > 8) return 'yellow';
+  if (x > 8 && y < 6) return 'blue';
+  return null;
 }
 
-const missionModal = document.getElementById('missionModal');
-const crewModal = document.getElementById('crewModal');
-function openMission() {
-  missionModal.classList.add('open');
-  document.getElementById('result').classList.add('hidden');
-  document.getElementById('choices').classList.remove('hidden');
-}
-function showResult(message) {
-  document.getElementById('resultText').textContent = message;
-  document.getElementById('choices').classList.add('hidden');
-  document.getElementById('result').classList.remove('hidden');
-}
-
-async function getClient() {
-  if (supabaseClient) return supabaseClient;
-  const cfg = window.LORELOOP_SUPABASE;
-  if (!cfg?.url || !cfg?.publishableKey || !window.supabase?.createClient) {
-    throw new Error('Online rooms are not configured on this build yet.');
-  }
-  supabaseClient = window.supabase.createClient(cfg.url, cfg.publishableKey, {
-    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false }
-  });
-  return supabaseClient;
+function addCell(x, y) {
+  const cell = document.createElement('div');
+  cell.className = 'cell';
+  cell.style.gridColumn = String(x + 1);
+  cell.style.gridRow = String(y + 1);
+  const base = baseForCell(x, y);
+  if (base) cell.classList.add('base', base);
+  if (x >= 6 && x <= 8 && y >= 6 && y <= 8) cell.classList.add('blank');
+  board.append(cell);
+  CELL_MAP.set(`${x},${y}`, cell);
 }
 
-async function ensureGuestSession() {
-  const client = await getClient();
-  const { data: sessionData, error: sessionError } = await client.auth.getSession();
-  if (sessionError) throw sessionError;
-  if (sessionData.session?.user) {
-    currentUserId = sessionData.session.user.id;
-    return currentUserId;
-  }
-  const { data, error } = await client.auth.signInAnonymously();
-  if (error) throw error;
-  currentUserId = data.user.id;
-  return currentUserId;
-}
+function buildBoard() {
+  board.replaceChildren();
+  CELL_MAP.clear();
+  for (let y = 0; y < 15; y++) for (let x = 0; x < 15; x++) addCell(x, y);
 
-function makeRoomCode() {
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const bytes = new Uint8Array(8);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, byte => alphabet[byte % alphabet.length]).join('');
-}
-
-async function connectRoom(room) {
-  if (roomChannel && supabaseClient) await supabaseClient.removeChannel(roomChannel);
-  activeRoom = room;
-  state.room = { id: room.id, code: room.code, room_name: room.room_name };
-  state.crewName = room.room_name;
-  save();
-  await refreshRoom();
-  roomChannel = supabaseClient.channel(`loreloop-room-${room.id}`)
-    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'loreloop_rooms', filter: `id=eq.${room.id}` }, refreshRoom)
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'loreloop_votes', filter: `room_id=eq.${room.id}` }, refreshRoom)
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'loreloop_members', filter: `room_id=eq.${room.id}` }, refreshRoom)
-    .subscribe();
-  const params = new URLSearchParams(location.search);
-  params.set('room', room.code);
-  history.replaceState(null, '', `${location.pathname}?${params.toString()}${location.hash}`);
-  render();
-}
-
-async function refreshRoom() {
-  if (!activeRoom || !supabaseClient) return;
-  const previousMission = activeRoom.current_mission;
-  const { data: room, error: roomError } = await supabaseClient
-    .from('loreloop_rooms').select('*').eq('id', activeRoom.id).single();
-  if (roomError) { toast(`Room sync failed: ${roomError.message}`); return; }
-  const { data: members, error: membersError } = await supabaseClient
-    .rpc('list_loreloop_room_members', { p_room_id: activeRoom.id });
-  if (membersError) { toast(`Crew sync failed: ${membersError.message}`); return; }
-  const { count, error: voteError } = await supabaseClient
-    .from('loreloop_votes').select('*', { count: 'exact', head: true })
-    .eq('room_id', activeRoom.id).eq('mission_index', room.current_mission);
-  if (voteError) { toast(`Vote sync failed: ${voteError.message}`); return; }
-  activeRoom = room;
-  roomMembers = members || [];
-  voteCount = count || 0;
-  state.mission = room.current_mission;
-  state.players = roomMembers.map(member => member.display_name);
-  state.choices = Array.from({ length: room.current_mission }, () => room.last_choice_key).filter(Boolean);
-  if (previousMission !== room.current_mission && room.current_mission > previousMission) {
-    const winningOutcome = outcomes[room.last_choice_key];
-    if (winningOutcome && missionModal.classList.contains('open')) {
-      showResult(`Your crew chose: ${winningOutcome.label} ${winningOutcome.text}`);
+  const trackLookup = new Map();
+  TRACK.forEach(([x,y], index) => {
+    const cell = CELL_MAP.get(`${x},${y}`);
+    if (!cell) return;
+    cell.classList.add('path');
+    if (SAFE.has(index)) cell.classList.add('safe');
+    if ([0,13,26,39].includes(index)) {
+      cell.classList.add('start', PLAYER_TEMPLATES[index / 13].id);
+      cell.dataset.start = PLAYER_TEMPLATES[index / 13].id;
     }
-    toast('Your crew reached a decision. The world has updated.');
+    trackLookup.set(`${x},${y}`, index);
+  });
+
+  PLAYER_TEMPLATES.forEach(player => {
+    player.home.forEach(([x,y]) => CELL_MAP.get(`${x},${y}`)?.classList.add('home-lane', player.id));
+    player.yard.forEach(([x,y]) => {
+      const ring = document.createElement('div');
+      ring.className = 'yard-ring';
+      CELL_MAP.get(`${x},${y}`)?.append(ring);
+      BASE_CELLS.set(`${player.id}:${x},${y}`, true);
+    });
+  });
+
+  const goal = CELL_MAP.get('7,7');
+  goal?.classList.add('center-home');
+  if (goal) goal.innerHTML = '<span class="goal-flag" aria-label="Finish">★</span>';
+  board.addEventListener('click', onBoardClick);
+  renderBoardTokens();
+}
+
+function setupNames() {
+  const container = $('nameGrid');
+  container.replaceChildren();
+  PLAYER_TEMPLATES.forEach((p, i) => {
+    const field = document.createElement('div');
+    field.className = `name-field${i >= playerCount ? ' inactive hidden' : ''}`;
+    field.dataset.player = String(i);
+    field.innerHTML = `<label for="name-${p.id}"><span style="color:var(--${p.id})">●</span> ${p.label} seat</label><input id="name-${p.id}" maxlength="16" value="${p.label}" autocomplete="off" aria-label="${p.label} player name">`;
+    container.append(field);
+  });
+}
+
+function chooseCount(count) {
+  playerCount = count;
+  document.querySelectorAll('.count-btn').forEach(button => button.classList.toggle('selected', Number(button.dataset.count) === count));
+  document.querySelectorAll('.name-field').forEach(field => {
+    const active = Number(field.dataset.player) < count;
+    field.classList.toggle('hidden', !active);
+  });
+}
+
+function startMatch() {
+  const seatOrder = playerCount === 2 ? [0,2] : playerCount === 3 ? [0,1,2] : [0,1,2,3];
+  const players = seatOrder.map(index => {
+    const template = PLAYER_TEMPLATES[index];
+    const name = $(`name-${template.id}`).value.trim().slice(0,16) || template.label;
+    return { ...template, name, tokens:Array.from({length:4},() => ({progress:-1})) };
+  });
+  match = { players, turn:0, turnNumber:1, die:null, pendingMoves:[], sixesInRow:0, winner:null, lastMessage:'Tap the dice when you\'re ready.' };
+  $('setupScreen').classList.add('hidden');
+  $('gameScreen').classList.remove('hidden');
+  saveMatch();
+  renderGame();
+}
+
+function showSetup() {
+  match = null;
+  localStorage.removeItem(SAVE_KEY);
+  $('gameScreen').classList.add('hidden');
+  $('setupScreen').classList.remove('hidden');
+  $('diceBtn').textContent = '–';
+}
+
+function tokenTrackIndex(player, token) {
+  if (token.progress < 0 || token.progress > 51) return null;
+  return (player.start + token.progress) % TRACK.length;
+}
+
+function tokenCoord(player, token, tokenIndex) {
+  if (token.progress === -1) return player.yard[tokenIndex];
+  if (token.progress <= 51) return TRACK[(player.start + token.progress) % TRACK.length];
+  if (token.progress <= 56) return player.home[token.progress - 52];
+  return [7,7];
+}
+
+function cellForToken(player, token, tokenIndex) {
+  const [x,y] = tokenCoord(player, token, tokenIndex);
+  return CELL_MAP.get(`${x},${y}`);
+}
+
+function currentPlayer() { return match?.players[match.turn]; }
+
+function moveDestination(player, token, die) {
+  if (token.progress === -1) return die === 6 ? 0 : null;
+  const next = token.progress + die;
+  return next <= 57 ? next : null;
+}
+
+function canMoveToken(player, token, die) {
+  const next = moveDestination(player, token, die);
+  if (next === null) return false;
+  if (next <= 51) {
+    const destination = (player.start + next) % TRACK.length;
+    const opponents = match.players.filter(other => other.id !== player.id)
+      .flatMap(other => other.tokens)
+      .filter(otherToken => tokenTrackIndex(match.players.find(p => p.tokens.includes(otherToken)), otherToken) === destination);
+    if (opponents.length >= 2) return false;
   }
-  save();
+  return true;
 }
 
-async function createOnlineRoom() {
-  const playerName = document.getElementById('crewInput').value.trim();
-  if (!playerName) { toast('Enter your player name first.'); return; }
-  const button = document.getElementById('createRoom');
-  button.disabled = true;
-  try {
-    await ensureGuestSession();
-    const client = await getClient();
-    const { data, error } = await client.rpc('create_loreloop_room', {
-      p_code: makeRoomCode(), p_room_name: playerName, p_display_name: playerName
-    });
-    if (error) throw error;
-    await connectRoom(data);
-    crewModal.classList.remove('open');
-    toast(`Room ${data.code} created. Share the invite link with your crew.`);
-  } catch (error) {
-    toast(error.message || 'Could not create an online room.');
-  } finally { button.disabled = false; }
+function validTokenIndexes(player, die) {
+  return player.tokens.map((token,index) => canMoveToken(player,token,die) ? index : -1).filter(index => index >= 0);
 }
 
-async function joinOnlineRoom() {
-  const playerName = document.getElementById('crewInput').value.trim();
-  const code = document.getElementById('roomCodeInput').value.trim().toUpperCase();
-  if (!playerName) { toast('Enter your player name first.'); return; }
-  if (!/^[A-Z0-9]{8}$/.test(code)) { toast('Enter the 8-character room code.'); return; }
-  const button = document.getElementById('joinRoom');
-  button.disabled = true;
-  try {
-    await ensureGuestSession();
-    const client = await getClient();
-    const { data, error } = await client.rpc('join_loreloop_room', {
-      p_code: code, p_display_name: playerName
-    });
-    if (error) throw error;
-    await connectRoom(data);
-    crewModal.classList.remove('open');
-    toast(`Joined ${data.room_name}'s world.`);
-  } catch (error) { toast(error.message || 'Could not join this room.'); }
-  finally { button.disabled = false; }
-}
+function rollDice() {
+  if (!match || match.winner || match.die !== null) return;
+  const button = $('diceBtn');
+  button.classList.remove('rolling');
+  void button.offsetWidth;
+  button.classList.add('rolling');
+  const die = Math.floor(Math.random() * 6) + 1;
+  $('diceTitle').textContent = 'Dice rolled';
+  $('diceBtn').textContent = String(die);
+  $('diceHint').textContent = die === 6 ? 'A six! Bring a token out or move.' : 'Choose one glowing token.';
 
-async function submitChoice(key) {
-  const outcome = outcomes[key];
-  if (!activeRoom) {
-    state.choices.push(key);
-    state.logs.push(outcome);
-    state.mission = Math.min(state.mission + 1, 2);
-    save();
-    showResult(outcome.text);
+  if (die === 6 && match.sixesInRow === 2) {
+    match.sixesInRow = 0;
+    match.lastMessage = `${currentPlayer().name} rolled three sixes — turn passed.`;
+    showToast('Three sixes in a row. Turn passed.');
+    advanceTurn();
     return;
   }
-  try {
-    const { data, error } = await supabaseClient.rpc('submit_loreloop_vote', {
-      p_room_id: activeRoom.id,
-      p_mission_index: activeRoom.current_mission,
-      p_choice_key: key
-    });
-    if (error) throw error;
-    if (data.current_mission > activeRoom.current_mission) {
-      activeRoom = { ...activeRoom, ...data };
-      await refreshRoom();
-      const finalOutcome = outcomes[data.last_choice_key];
-      showResult(finalOutcome ? `Your crew chose: ${finalOutcome.label} ${finalOutcome.text}` : outcome.text);
-    } else {
-      await refreshRoom();
-      showResult(`Your vote is saved. The room needs ${data.required_votes} vote(s) for a majority; ${data.vote_count} vote(s) are in.`);
-    }
-  } catch (error) { toast(error.message || 'Your vote could not be saved.'); }
-}
-
-document.getElementById('playBtn').onclick = openMission;
-document.getElementById('missionBtn').onclick = openMission;
-document.getElementById('closeModal').onclick = () => missionModal.classList.remove('open');
-document.getElementById('choices').onclick = event => {
-  const button = event.target.closest('[data-choice]');
-  if (button) submitChoice(button.dataset.choice);
-};
-document.getElementById('continueBtn').onclick = () => {
-  missionModal.classList.remove('open');
-  toast(activeRoom ? 'Crew decision saved online.' : 'World choice saved on this device.');
-};
-document.getElementById('inviteBtn').onclick = () => crewModal.classList.add('open');
-document.getElementById('closeCrew').onclick = () => crewModal.classList.remove('open');
-document.getElementById('createRoom').onclick = createOnlineRoom;
-document.getElementById('joinRoom').onclick = joinOnlineRoom;
-document.getElementById('roomCodeInput').oninput = event => { event.target.value = event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8); };
-document.getElementById('saveCrew').onclick = () => {
-  const name = document.getElementById('crewInput').value.trim();
-  if (!name) { toast('Enter a crew name first.'); return; }
-  state.crewName = name;
-  state.players = [name];
-  save();
-  toast('Local crew saved on this device.');
-};
-document.getElementById('copyLink').onclick = async () => {
-  const url = new URL(location.href);
-  if (activeRoom?.code) url.searchParams.set('room', activeRoom.code);
-  try { await navigator.clipboard.writeText(url.toString()); toast('Crew invite link copied.'); }
-  catch { toast('Copy the game address from your browser.'); }
-};
-document.getElementById('resetBtn').onclick = () => {
-  if (!confirm('Reset the local story and leave this room on this device?')) return;
-  localStorage.removeItem(KEY);
-  if (roomChannel && supabaseClient) supabaseClient.removeChannel(roomChannel);
-  roomChannel = null;
-  activeRoom = null;
-  roomMembers = [];
-  voteCount = 0;
-  state = { ...base, players: ['You'] };
-  const url = new URL(location.href);
-  url.searchParams.delete('room');
-  history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
-  save();
-  toast('Local story restarted. The online room was not deleted.');
-};
-[missionModal, crewModal].forEach(modal => modal.addEventListener('click', event => {
-  if (event.target === modal) modal.classList.remove('open');
-}));
-document.addEventListener('keydown', event => {
-  if (event.key === 'Escape') { missionModal.classList.remove('open'); crewModal.classList.remove('open'); }
-});
-
-async function restoreSavedRoom() {
-  const cfg = window.LORELOOP_SUPABASE;
-  if (!cfg?.url || !cfg?.publishableKey || !window.supabase?.createClient) return;
-  try {
-    await getClient();
-    const { data, error } = await supabaseClient.auth.getSession();
-    if (error) throw error;
-    currentUserId = data.session?.user?.id || null;
-    if (currentUserId && state.room?.id) {
-      await connectRoom({ ...state.room, current_mission: state.mission, last_choice_key: state.choices.at(-1) || null });
-    }
-    const codeFromLink = new URLSearchParams(location.search).get('room');
-    if (codeFromLink && !activeRoom) {
-      document.getElementById('roomCodeInput').value = codeFromLink.toUpperCase();
-      crewModal.classList.add('open');
-    }
-  } catch (error) {
-    document.getElementById('syncStatus').textContent = 'LOCAL STORY';
-    console.warn('LORELOOP online restore skipped:', error.message);
+  match.sixesInRow = die === 6 ? match.sixesInRow + 1 : 0;
+  const valid = validTokenIndexes(currentPlayer(), die);
+  if (!valid.length) {
+    match.lastMessage = die === 6 ? 'No token can move. Roll again for the bonus six.' : 'No legal move. The next player is up.';
+    showToast(die === 6 ? 'No move — six gives you another roll.' : 'No legal move.');
+    if (die !== 6) advanceTurn();
+    else { match.die = null; match.pendingMoves = []; renderGame(); }
+    return;
   }
+  match.die = die;
+  match.pendingMoves = valid;
+  match.lastMessage = valid.length === 1 ? 'Tap the glowing token to move it.' : `Choose one of your ${valid.length} glowing tokens.`;
+  renderGame();
 }
 
-render();
-restoreSavedRoom();
-if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('./service-worker.js').catch(() => {}));
+function onBoardClick(event) {
+  const tokenButton = event.target.closest('[data-token-index]');
+  if (!tokenButton || !match || match.die === null) return;
+  const playerIndex = Number(tokenButton.dataset.playerIndex);
+  const tokenIndex = Number(tokenButton.dataset.tokenIndex);
+  if (playerIndex !== match.turn || !match.pendingMoves.includes(tokenIndex)) return;
+  moveToken(tokenIndex);
+}
+
+function moveToken(tokenIndex) {
+  const player = currentPlayer();
+  const token = player.tokens[tokenIndex];
+  const die = match.die;
+  const started = token.progress === -1;
+  token.progress = moveDestination(player, token, die);
+  let captured = 0;
+  if (token.progress <= 51) {
+    const landing = (player.start + token.progress) % TRACK.length;
+    if (!SAFE.has(landing)) {
+      match.players.filter(other => other.id !== player.id).forEach(other => {
+        other.tokens.forEach(opponentToken => {
+          if (tokenTrackIndex(other, opponentToken) === landing) {
+            opponentToken.progress = -1;
+            captured++;
+          }
+        });
+      });
+    }
+  }
+  const finished = token.progress === 57;
+  const allHome = player.tokens.every(item => item.progress === 57);
+  match.die = null;
+  match.pendingMoves = [];
+  if (allHome) {
+    match.winner = player.id;
+    match.lastMessage = `${player.name} wins! All four tokens made it home.`;
+    $('matchStatus').textContent = 'Match complete';
+    showToast(`${player.name} wins the board!`);
+  } else if (captured) {
+    match.lastMessage = `${player.name} captured ${captured} rival token${captured === 1 ? '' : 's'} and earned another roll.`;
+    showToast(`Captured ${captured} token${captured === 1 ? '' : 's'}! Bonus roll.`);
+  } else if (die === 6) {
+    match.lastMessage = finished ? `${player.name} reached home. Six — roll again!` : started ? `${player.name} brought a token into play. Roll again!` : 'Six! Take another roll.';
+    showToast('Six! Roll again.');
+  } else if (finished) {
+    match.lastMessage = `${player.name} brought a token home.`;
+    showToast('Token home!');
+  } else {
+    match.lastMessage = `${player.name} moved token ${tokenIndex + 1}.`;
+    advanceTurn();
+  }
+  renderGame();
+}
+
+function advanceTurn() {
+  match.turn = (match.turn + 1) % match.players.length;
+  if (match.turn === 0) match.turnNumber++;
+  match.die = null;
+  match.pendingMoves = [];
+  match.sixesInRow = 0;
+  if (!match.winner) match.lastMessage = `${currentPlayer().name}'s turn. Tap the dice.`;
+  renderGame();
+}
+
+function renderBoardTokens() {
+  board.querySelectorAll('.token-stack').forEach(stack => stack.remove());
+  if (!match) return;
+  match.players.forEach((player, playerIndex) => player.tokens.forEach((token, tokenIndex) => {
+    const cell = cellForToken(player, token, tokenIndex);
+    if (!cell) return;
+    let stack = cell.querySelector('.token-stack');
+    if (!stack) { stack = document.createElement('div'); stack.className = 'token-stack'; cell.append(stack); }
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `token ${player.id}`;
+    button.textContent = String(tokenIndex + 1);
+    button.dataset.playerIndex = String(playerIndex);
+    button.dataset.tokenIndex = String(tokenIndex);
+    button.setAttribute('aria-label', `${player.name}, token ${tokenIndex + 1}${token.progress === 57 ? ', home' : ''}`);
+    const isValid = playerIndex === match.turn && match.pendingMoves.includes(tokenIndex);
+    button.classList.toggle('valid', isValid);
+    button.disabled = !isValid;
+    stack.append(button);
+  }));
+}
+
+function renderPlayerList() {
+  const list = $('playerList');
+  list.replaceChildren();
+  match.players.forEach((player,index) => {
+    const homeCount = player.tokens.filter(token => token.progress === 57).length;
+    const item = document.createElement('div');
+    item.className = `player-card${index === match.turn ? ' active' : ''}`;
+    item.style.setProperty('--player', `var(--${player.id})`);
+    item.innerHTML = `<span class="player-dot"></span><strong>${escapeText(player.name)}</strong><small>${homeCount}/4 HOME</small>`;
+    list.append(item);
+  });
+}
+
+function renderGame() {
+  if (!match) return;
+  const player = currentPlayer();
+  $('turnName').textContent = match.winner ? `${match.players.find(p => p.id === match.winner).name} wins` : player.name;
+  $('turnSwatch').style.background = `var(--${player.id})`;
+  $('turnSwatch').style.color = `var(--${player.id})`;
+  $('turnBanner').style.borderColor = `color-mix(in srgb,var(--${player.id}) 55%,var(--line))`;
+  $('turnLabel').textContent = match.winner ? 'MATCH WINNER' : 'CURRENT TURN';
+  $('turnMessage').textContent = match.lastMessage || 'Tap the dice when you\'re ready.';
+  $('turnCounter').textContent = `Turn ${match.turnNumber}`;
+  $('matchStatus').textContent = match.winner ? 'Match complete' : 'Match in progress';
+  $('diceBtn').disabled = Boolean(match.winner || match.die !== null);
+  $('diceBtn').textContent = match.die === null ? (match.winner ? '★' : '–') : String(match.die);
+  $('diceTitle').textContent = match.winner ? 'Board champion' : match.die === null ? 'Roll the dice' : 'Choose your token';
+  $('diceHint').textContent = match.winner ? 'Start a new match to play again.' : match.die === null ? 'A six brings a token out.' : 'Tap a glowing token on the board.';
+  renderBoardTokens();
+  renderPlayerList();
+  saveMatch();
+}
+
+function escapeText(text) {
+  return String(text).replace(/[&<>"']/g, character => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[character]));
+}
+
+function openRules() { $('rulesModal').classList.add('open'); }
+function closeRules() { $('rulesModal').classList.remove('open'); }
+
+document.querySelectorAll('.count-btn').forEach(button => button.addEventListener('click', () => chooseCount(Number(button.dataset.count))));
+document.getElementById('startBtn').addEventListener('click', startMatch);
+document.getElementById('diceBtn').addEventListener('click', rollDice);
+document.getElementById('rulesBtn').addEventListener('click', openRules);
+document.getElementById('rulesInGame').addEventListener('click', openRules);
+document.getElementById('closeRules').addEventListener('click', closeRules);
+document.getElementById('newGameBtn').addEventListener('click', () => {
+  if (!match || confirm('Start a new match? The current local match will be cleared.')) showSetup();
+});
+$('rulesModal').addEventListener('click', event => { if (event.target === $('rulesModal')) closeRules(); });
+document.addEventListener('keydown', event => { if (event.key === 'Escape') closeRules(); });
+
+buildBoard();
+setupNames();
+chooseCount(4);
+if (match) {
+  $('setupScreen').classList.add('hidden');
+  $('gameScreen').classList.remove('hidden');
+  match.lastMessage = match.winner ? match.lastMessage : 'Match restored. Roll to continue.';
+  renderGame();
+} else {
+  $('setupScreen').classList.remove('hidden');
+  $('gameScreen').classList.add('hidden');
+}
 

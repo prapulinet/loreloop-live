@@ -1,7 +1,7 @@
 {
-  "name": "LORELOOP - A Living Story World",
+  "name": "LORELOOP LUDO - Roll. Race. Reach home.",
   "short_name": "LORELOOP",
-  "description": "A choice-driven story game for your crew.",
+  "description": "A colourful Ludo-style race-to-home board game for 2 to 4 players.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

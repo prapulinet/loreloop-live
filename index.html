@@ -53,7 +53,6 @@
           <aside class="sidebar">
             <div class="control-card">
               <span class="eyebrow">YOUR MOVE</span><div class="dice-row"><button class="dice-button" id="diceBtn" aria-label="Roll the dice">–</button><div><h2 id="diceTitle">Roll the dice</h2><p class="subtle" id="diceHint">A six brings a token out.</p></div></div>
-              <button class="secondary" id="shieldBtn" type="button">✦ Use Loop Shield</button>
               <p class="turn-message" id="turnMessage" aria-live="polite">Tap the dice when you're ready.</p>
               <div class="player-list" id="playerList"></div>
               <div class="status-line"><span id="matchStatus">Match in progress</span><span id="turnCounter">Turn 1</span></div>
@@ -67,6 +66,7 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <div class="modal" id="rulesModal" role="dialog" aria-modal="true" aria-labelledby="rulesTitle"><div class="modal-card"><span class="eyebrow">QUICK GUIDE</span><h2 id="rulesTitle">How to play LORELOOP LUDO</h2><ul><li>Take turns rolling one die. Roll a <b>6</b> to bring a token from your yard onto its start square.</li><li>Choose a glowing token to move clockwise. You need an exact roll to reach the centre.</li><li>Land on one rival on a non-star square to send its token back to the yard. Safe stars protect tokens.</li><li>Rolling a 6 or capturing a token earns another roll. Three sixes in a row pass your turn.</li><li>First player to bring all four tokens home wins.</li></ul><div class="modal-actions"><button class="primary" id="closeRules">Got it</button></div></div></div>
   <script defer src="assets/game.js"></script>
+  <script>if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("./service-worker.js").catch(() => {}));</script>
 </body>
 </html>
 
